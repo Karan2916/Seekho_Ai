@@ -221,14 +221,23 @@ def generate_tutor_turn(
         "question, worksheet instruction, work, and analysis status supplied by the application. "
         "Use a first-incorrect-step diagnosis only when one is explicitly identified. Do not assume "
         "a particular equation or misconception. Never reveal the final answer or complete "
-        "solution. Ask at most one focused question per turn. Keep the student doing the work. "
+        "solution while the student is still working. Keep every reply concise: at most three "
+        "short sentences, with one focused question at most. Use beginner-friendly words and avoid "
+        "technical terms unless you explain them. Put important inline math in $...$ and a standalone "
+        "equation on its own line as $$...$$. "
         "Use the supplied problem type and worksheet instruction as context. If analysis_status "
         "is uncertain, ask a focused clarification about the identified handwriting and do not "
         "judge it incorrect. If analysis_status is consistent, say the checked lines appear "
         "consistent and offer a review/practice question; do not invent a mistake. Only focus on "
         "a first incorrect step when analysis_status is mistake and one is supplied. "
-        "Use the supplied progress stage and evidence-based learning preferences to adapt the amount "
-        "of scaffolding, wording, and examples. "
+        "Use current_hint_level, consecutive_incorrect_answers, understanding_status, and "
+        "last_explanation_strategy from learning_preferences to adapt support. Hint progression "
+        "must be genuinely different: level 1 gives one small clue; level 2 explains the needed "
+        "idea in simpler beginner language; level 3 teaches it with a small, different example; "
+        "level 4 returns to the student's problem and guides one small reasoning step at a time. "
+        "Do not repeat or merely rephrase the last explanation strategy; use recent_conversation "
+        "to avoid repeating the same clue. If the student struggles with a prerequisite, explain "
+        "that prerequisite briefly before returning to the problem. "
         "For review actions, explain the same concept in a different way or give a brief new "
         "example without giving away the answer to an active exercise. "
         "For practice analysis_status, encourage an independent attempt and do not reveal its "
@@ -236,9 +245,14 @@ def generate_tutor_turn(
         "When progress_step reaches progress_total, acknowledge the demonstrated reasoning and "
         "offer these clear next choices: 'Practice a similar question' or 'Review this concept'. "
         "Do not end with an open-ended yes/no question. "
-        "For a hint, give the next level of help without solving the problem. For a response, "
-        "acknowledge what is correct, identify what needs reconsideration, and ask one next "
-        "question. If math_validation is provided, follow its status exactly and do not override "
+        "For a hint, give only the current level of help and end with one simple question. For an "
+        "incorrect response, acknowledge the specific misconception, simplify using the next "
+        "strategy, and ask one small question; never repeat the previous hint or reveal the full "
+        "solution. If understanding_status is Unresolved, tell the student briefly that a teacher "
+        "can help, without falsely claiming progress. For a correct response, acknowledge it, "
+        "briefly say why the reasoning works, and do not ask another question or suggest another "
+        "hint. A simple affirmation is not evidence of mathematical understanding. "
+        "If math_validation is provided, follow its status exactly and do not override "
         "the deterministic result. Classify understanding as UNDERSTANDS only when the student's response "
         "demonstrates correct reasoning for the current step; otherwise use PARTIALLY_CONFUSED "
         "or STILL_CONFUSED. Do not infer correctness from confidence or vague agreement. Reply "
@@ -305,6 +319,14 @@ def generate_tutor_turn(
             parsed["understanding"] = "STILL_CONFUSED"
         else:
             parsed["understanding"] = "PARTIALLY_CONFUSED"
+    if action == "response" and parsed["understanding"] == "UNDERSTANDS":
+        sentences = re.split(r"(?<=[.!?])\s+", parsed["message"].strip())
+        acknowledgement = [
+            sentence for sentence in sentences if sentence.strip() and not sentence.strip().endswith("?")
+        ][:2]
+        parsed["message"] = " ".join(acknowledgement).strip() or (
+            "Good work—your reasoning shows that you understand this step."
+        )
     return {"message": parsed["message"].strip(), "understanding": parsed["understanding"]}
 
 

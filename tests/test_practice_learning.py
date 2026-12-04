@@ -5,6 +5,7 @@ from ui.analysis import (
     _classify_post_tutor_intent,
     _create_similar_practice,
     _handle_tutor_response,
+    _objective_state,
     _validate_generated_practice,
 )
 
@@ -36,42 +37,141 @@ def _session(store):
     return student, practice_id, record, profile
 
 
-def test_tutor_progress_advances_only_after_understanding_and_persists(
-    tmp_path, monkeypatch
-):
+def test_correct_reasoning_completes_objective_and_blocks_later_hints(tmp_path, monkeypatch):
     store = StudentStore(tmp_path / "mathmind.sqlite3")
     student, practice_id, record, profile = _session(store)
-    monkeypatch.setattr(
-        "ui.analysis.tutor_turn",
-        lambda **kwargs: {
-            "message": f"Follow-up for: {kwargs['student_response']}",
+    calls = []
+
+    def fake_tutor(**kwargs):
+        calls.append(kwargs)
+        if kwargs["action"] == "hint":
+            return {"message": "Look at the factor outside the brackets.", "understanding": "PARTIALLY_CONFUSED"}
+        return {
+            "message": "Correct. The factor multiplies both terms. What comes next?",
             "understanding": "UNDERSTANDS",
-        },
+        }
+
+    monkeypatch.setattr("ui.analysis.tutor_turn", fake_tutor)
+    _ask_tutor(
+        store, student["id"], record, profile, record["analysis"]["validation"], "en",
+        action="hint",
     )
-
-    for expected_step in (1, 2):
-        _handle_tutor_response(
-            store, student["id"], record, profile, record["analysis"]["validation"], "en",
-            f"correct reasoning for step {expected_step}",
-        )
-        record = store.get_practice(student["id"], practice_id)
-        assert record["understanding"] == "PARTIALLY_CONFUSED"
-        assert record["tutor_state"]["demonstrated_steps"] == expected_step
-
+    record = store.get_practice(student["id"], practice_id)
     _handle_tutor_response(
         store, student["id"], record, profile, record["analysis"]["validation"], "en",
-        "correct reasoning on the final step",
+        "4 multiplies both x and -2 because it is outside the brackets",
     )
     completed = store.get_practice(student["id"], practice_id)
     updated_profile = store.get_profile(student["id"])
+    objective = completed["tutor_state"]["objectives"]["step:2"]
     assert completed["understanding"] == "UNDERSTANDS"
-    assert completed["tutor_state"]["demonstrated_steps"] == 3
+    assert completed["tutor_state"]["demonstrated_steps"] == 1
     assert completed["independent_correction"] is True
+    assert objective["objective_completed"] is True
+    assert objective["understanding_status"] == "Understood"
+    assert objective["current_hint_level"] == 1
+    assert objective["hints_used"] == 1
+    assert "?" not in store.get_tutor_events(student["id"], practice_id)[-1][1]
     assert updated_profile["independent_corrections"] == 1
     assert updated_profile["learning_preferences"]["understands_after_first_hint"] == {
         "successes": 1,
         "sessions": 1,
     }
+    _ask_tutor(
+        store, student["id"], completed, profile, completed["analysis"]["validation"],
+        "en", action="hint",
+    )
+    assert len(calls) == 2
+    assert completed["tutor_state"]["hints_used"] == 1
+
+
+def test_common_factor_answer_is_deterministically_accepted(tmp_path, monkeypatch):
+    store = StudentStore(tmp_path / "mathmind.sqlite3")
+    student = store.register_student("factor_student", "factor@example.com", PASSWORD, PASSWORD)
+    original = "x(x-2) - 3(x-2) = 0"
+    result = {
+        "question": original,
+        "steps": [original, "x(x-2) - 3x + 6 = 0"],
+        "validation": {
+            "first_error_step": 2,
+            "error_category": "Factoring",
+            "explanation": "Take out the shared factor.",
+            "problem_type": "equation_solving",
+        },
+        "problem_type": "equation_solving",
+        "diagnosis": "Take out the shared factor.",
+    }
+    practice_id = store.save_practice(student["id"], result)
+    record = store.get_practice(student["id"], practice_id)
+    profile = store.get_profile(student["id"])
+    store.add_tutor_event(
+        student["id"],
+        practice_id,
+        "tutor",
+        "What happens when you take the common factor from " + original + "?",
+    )
+    calls = []
+
+    def fake_tutor(**kwargs):
+        calls.append(kwargs)
+        return {
+            "message": "Let's revisit the common factor. What is the next step?",
+            "understanding": "STILL_CONFUSED",
+        }
+
+    monkeypatch.setattr("ui.analysis.tutor_turn", fake_tutor)
+    _handle_tutor_response(
+        store, student["id"], record, profile, result["validation"], "en",
+        "(x-2)(x-3) = 0",
+    )
+
+    completed = store.get_practice(student["id"], practice_id)
+    objective = completed["tutor_state"]["objectives"]["step:2"]
+    assert calls[0]["math_validation"]["status"] == "correct"
+    assert completed["understanding"] == "UNDERSTANDS"
+    assert objective["objective_completed"] is True
+    response_event = store.get_tutor_events(student["id"], practice_id)[-1][1]
+    assert response_event.startswith("Correct—")
+    assert "?" not in response_event
+
+
+def test_non_equivalent_factorization_is_not_marked_correct(tmp_path, monkeypatch):
+    store = StudentStore(tmp_path / "mathmind.sqlite3")
+    student = store.register_student("wrong_factor", "wrong-factor@example.com", PASSWORD, PASSWORD)
+    original = "x(x-2) - 3(x-2) = 0"
+    result = {
+        "question": original,
+        "steps": [original, "x(x-2) - 3x + 6 = 0"],
+        "validation": {
+            "first_error_step": 2,
+            "error_category": "Factoring",
+            "explanation": "Take out the shared factor.",
+            "problem_type": "equation_solving",
+        },
+        "problem_type": "equation_solving",
+        "diagnosis": "Take out the shared factor.",
+    }
+    practice_id = store.save_practice(student["id"], result)
+    record = store.get_practice(student["id"], practice_id)
+    profile = store.get_profile(student["id"])
+    calls = []
+    monkeypatch.setattr(
+        "ui.analysis.tutor_turn",
+        lambda **kwargs: (
+            calls.append(kwargs)
+            or {"message": "Check the sign.", "understanding": "UNDERSTANDS"}
+        ),
+    )
+
+    _handle_tutor_response(
+        store, student["id"], record, profile, result["validation"], "en",
+        "(x-2)(x+3) = 0",
+    )
+
+    updated = store.get_practice(student["id"], practice_id)
+    assert calls[0]["math_validation"]["status"] == "incorrect"
+    assert updated["understanding"] == "STILL_CONFUSED"
+    assert updated["tutor_state"]["objectives"]["step:2"]["objective_completed"] is False
 
 
 def test_progressive_hints_use_existing_context_and_persist_across_reruns(
@@ -100,6 +200,10 @@ def test_progressive_hints_use_existing_context_and_persist_across_reruns(
     updated = store.get_practice(student["id"], practice_id)
     assert requested_levels == [1, 2]
     assert updated["hints_used"] == 2
+    objective = updated["tutor_state"]["objectives"]["step:2"]
+    assert objective["current_hint_level"] == 2
+    assert objective["understanding_status"] == "Not assessed"
+    assert objective["last_explanation_strategy"] == "simpler_explanation"
     assert updated["tutor_state"]["visible_hint"] == "Contextual hint 2"
     assert store.get_tutor_events(student["id"], practice_id)[-2:] == [
         ("tutor", "Contextual hint 1"),
@@ -124,6 +228,49 @@ def test_incorrect_ai_assessment_does_not_advance_progress(tmp_path, monkeypatch
     updated = store.get_practice(student["id"], practice_id)
     assert updated["understanding"] == "STILL_CONFUSED"
     assert updated["tutor_state"]["demonstrated_steps"] == 0
+
+
+def test_struggling_student_gets_new_strategies_and_can_remain_unresolved(
+    tmp_path, monkeypatch
+):
+    store = StudentStore(tmp_path / "mathmind.sqlite3")
+    student, practice_id, record, profile = _session(store)
+    calls = []
+
+    def fake_tutor(**kwargs):
+        calls.append(kwargs)
+        return {
+            "message": f"Level {kwargs['hint_level']} support. What does the sign mean?",
+            "understanding": "STILL_CONFUSED",
+        }
+
+    monkeypatch.setattr("ui.analysis.tutor_turn", fake_tutor)
+    validation = record["analysis"]["validation"]
+    _ask_tutor(store, student["id"], record, profile, validation, "en", action="hint")
+    record = store.get_practice(student["id"], practice_id)
+    for attempt in range(4):
+        _handle_tutor_response(
+            store, student["id"], record, profile, validation, "en",
+            f"I still do not know, attempt {attempt}",
+        )
+        record = store.get_practice(student["id"], practice_id)
+
+    objective = record["tutor_state"]["objectives"]["step:2"]
+    assert objective["consecutive_incorrect_answers"] == 4
+    assert objective["understanding_status"] == "Unresolved"
+    assert record["understanding"] != "UNDERSTANDS"
+    assert objective["objective_completed"] is False
+    assert [call["hint_level"] for call in calls] == [1, 2, 3, 4, 4]
+    assert [
+        call["learning_preferences"]["last_explanation_strategy"] for call in calls[1:]
+    ] == [
+        "small_clue",
+        "simpler_explanation",
+        "basic_example",
+        "guided_reasoning",
+    ]
+    assert calls[-1]["learning_preferences"]["last_explanation_strategy"] == "guided_reasoning"
+    assert "teacher" in store.get_tutor_events(student["id"], practice_id)[-1][1].lower()
 
 
 def test_post_tutor_natural_replies_route_to_practice_or_review():
@@ -372,13 +519,8 @@ def test_invalid_candidate_retries_and_exhaustion_preserves_original(
 def test_affirmation_does_not_establish_mastery(tmp_path, monkeypatch):
     store = StudentStore(tmp_path / "mathmind.sqlite3")
     student, practice_id, record, profile = _session(store)
-    monkeypatch.setattr(
-        "ui.analysis.tutor_turn",
-        lambda **kwargs: {
-            "message": "Show me the mathematical step and why.",
-            "understanding": "UNDERSTANDS",
-        },
-    )
+    calls = []
+    monkeypatch.setattr("ui.analysis.tutor_turn", lambda **kwargs: calls.append(kwargs))
     _handle_tutor_response(
         store, student["id"], record, profile, record["analysis"]["validation"], "en",
         "I understand",
@@ -386,6 +528,36 @@ def test_affirmation_does_not_establish_mastery(tmp_path, monkeypatch):
     updated = store.get_practice(student["id"], practice_id)
     assert updated["understanding"] != "UNDERSTANDS"
     assert updated["tutor_state"]["demonstrated_steps"] < 3
-    assert "show me the mathematical step" in store.get_tutor_events(
+    assert "show me one mathematical step" in store.get_tutor_events(
         student["id"], practice_id
     )[-1][1].lower()
+    assert calls == []
+
+
+def test_each_tutoring_objective_has_independent_adaptive_state(tmp_path):
+    store = StudentStore(tmp_path / "mathmind.sqlite3")
+    student, _, record, profile = _session(store)
+    state = dict(record["tutor_state"])
+    validation = record["analysis"]["validation"]
+    first = _objective_state(state, record, validation)
+    first.update(current_hint_level=3, hints_used=2, consecutive_incorrect_answers=1)
+
+    second_validation = {**validation, "first_error_step": 3}
+    second = _objective_state(state, record, second_validation)
+
+    assert state["active_objective_id"] == "step:3"
+    assert second["current_hint_level"] == 0
+    assert second["hints_used"] == 0
+    assert state["objectives"]["step:2"]["current_hint_level"] == 3
+
+
+def test_tutor_text_renders_math_on_its_own_line(monkeypatch):
+    from ui.analysis import _render_tutor_text
+
+    rendered = []
+    monkeypatch.setattr("ui.analysis.st.markdown", lambda text: rendered.append(("text", text)))
+    monkeypatch.setattr("ui.analysis.st.latex", lambda text: rendered.append(("math", text)))
+
+    _render_tutor_text("Try the next step.\n\n$$x + 2 = 5$$")
+
+    assert rendered == [("text", "Try the next step."), ("math", "x + 2 = 5")]

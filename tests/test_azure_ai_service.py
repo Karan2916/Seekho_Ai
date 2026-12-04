@@ -204,6 +204,8 @@ def test_tutor_turn_uses_responses_api_with_real_context(monkeypatch):
     request = calls["request"]
     assert request["model"] == DEPLOYMENT
     assert "Do not assume a particular equation" in request["instructions"]
+    assert "level 1 gives one small clue" in request["instructions"]
+    assert "level 3 teaches it with a small, different example" in request["instructions"]
     payload = json.loads(request["input"][0]["content"][0]["text"])
     assert payload["question"] == "Solve 4(x - 2) = 8"
     assert payload["student_steps"] == ["4(x - 2) = 8", "4x - 2 = 8"]
@@ -242,6 +244,40 @@ def test_tutor_turn_rejects_malformed_or_unsupported_classification(monkeypatch)
             student_response="I think x is two.",
             config=_settings(),
         )
+
+
+def test_tutor_completion_acknowledges_correct_reasoning_without_another_question(monkeypatch):
+    class FakeResponses:
+        def create(self, **kwargs):
+            return SimpleNamespace(
+                output_text=json.dumps(
+                    {
+                        "message": "Correct. The factor multiplies both terms. What comes next?",
+                        "understanding": "UNDERSTANDS",
+                    }
+                )
+            )
+
+    class FakeOpenAI:
+        def __init__(self, **kwargs):
+            self.responses = FakeResponses()
+
+    monkeypatch.setitem(sys.modules, "openai", SimpleNamespace(OpenAI=FakeOpenAI))
+    result = generate_tutor_turn(
+        action="response",
+        question="Solve 4(x - 2) = 8",
+        steps=["4(x - 2) = 8", "4x - 8 = 8"],
+        first_error_step=2,
+        diagnosis="The factor applies to both terms.",
+        history=[],
+        student_response="4 multiplies both terms because it is outside the brackets.",
+        math_validation={"status": "correct"},
+        config=_settings(),
+    )
+
+    assert result["understanding"] == "UNDERSTANDS"
+    assert "?" not in result["message"]
+    assert len(result["message"].split(". ")) <= 2
 
 
 def test_generates_new_similar_practice_from_misconception_context(monkeypatch):

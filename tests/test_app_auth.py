@@ -83,7 +83,7 @@ def test_student_can_register_sign_out_and_sign_back_in(monkeypatch, tmp_path):
     assert practice[0]["question"] == "Solve x + 2 = 5"
     assert any("First mistake" in element.value for element in app.markdown)
     assert any("Good attempt!" in element.value for element in app.markdown)
-    _button(app, "Show another hint").click().run(timeout=30)
+    _button(app, "Need a hint").click().run(timeout=30)
     saved = store.get_practice(student_id, practice[0]["id"])
     assert saved["hints_used"] == 1
     assert saved["tutor_state"]["visible_hint"] == "Try looking at both sides. Hint level 1."
@@ -92,17 +92,25 @@ def test_student_can_register_sign_out_and_sign_back_in(monkeypatch, tmp_path):
     )
     _button(app, "Submit response").click().run(timeout=30)
     saved = store.get_practice(student_id, practice[0]["id"])
-    assert saved["understanding"] == "PARTIALLY_CONFUSED"
+    assert saved["understanding"] == "UNDERSTANDS"
     assert saved["tutor_state"]["demonstrated_steps"] == 1
+    assert saved["tutor_state"]["objectives"]["step:2"]["objective_completed"] is True
+    assert not any(control.label == "Need a hint" for control in app.button)
+    assert not any(control.label == "Your response" for control in app.text_area)
     assert [turn["action"] for turn in tutor_actions] == ["opening", "hint", "response"]
     assert tutor_actions[0]["progress_step"] == 0
-    assert tutor_actions[0]["progress_total"] >= 3
+    assert tutor_actions[0]["progress_total"] == 1
     assert set(tutor_actions[0]["learning_preferences"]) == {
         "worked_examples",
         "visual_explanations",
         "simpler_language",
         "progressive_challenge",
         "smaller_steps",
+        "current_hint_level",
+        "consecutive_incorrect_answers",
+        "understanding_status",
+        "last_explanation_strategy",
+        "objective_completed",
     }
 
     _button(app, "My Learning").click().run(timeout=30)
@@ -142,7 +150,7 @@ def test_student_can_register_sign_out_and_sign_back_in(monkeypatch, tmp_path):
     assert any("Understanding demonstrated" in element.value for element in app.markdown)
     assert any(control.label == "Your response" for control in app.text_area)
     assert any(control.label == "Submit response" for control in app.button)
-    assert any(control.label == "Hint" for control in app.button)
+    assert any(control.label == "Need a hint" for control in app.button)
 
     completed_state = {
         "demonstrated_steps": 3,
@@ -240,4 +248,4 @@ def test_student_can_register_sign_out_and_sign_back_in(monkeypatch, tmp_path):
     assert any("Clarifying the handwriting" in element.value for element in app.markdown)
     assert any(control.label == "Your response" for control in app.text_area)
     assert any(control.label == "Submit response" for control in app.button)
-    assert any(control.label == "Hint" for control in app.button)
+    assert any(control.label == "Need a hint" for control in app.button)

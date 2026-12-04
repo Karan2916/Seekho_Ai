@@ -73,22 +73,114 @@ def _tutor_state(record: dict, profile: dict, validation: dict, language: str) -
             3 if record["understanding"] == "UNDERSTANDS" else 0,
         )
         state.setdefault("visible_hint", "")
+        state.setdefault("objectives", {})
+        state.setdefault("active_objective_id", _objective_key(record, validation, state))
+        objective = _objective_state(state, record, validation)
+        objective.setdefault("hints_used", int(state.get("hints_used", 0)))
+        objective.setdefault("current_hint_level", int(state.get("current_hint_level", 0)))
+        objective.setdefault(
+            "understanding_status",
+            "Understood" if record["understanding"] == "UNDERSTANDS" else "Not assessed",
+        )
+        objective.setdefault("consecutive_incorrect_answers", 0)
+        objective.setdefault("last_explanation_strategy", "none")
+        objective.setdefault(
+            "objective_completed",
+            bool(state.get("objective_completed", record["understanding"] == "UNDERSTANDS")),
+        )
         return state
-    return {
+    state = {
         **asdict(_initial_tutor_state(profile, validation, language)),
         "demonstrated_steps": 0,
         "visible_hint": "",
+        "objectives": {},
     }
+    state["active_objective_id"] = _objective_key(record, validation, state)
+    _objective_state(state, record, validation)
+    return state
+
+
+def _objective_key(record: dict, validation: dict, state: dict) -> str:
+    if state.get("similar_practice"):
+        return f"practice:{record['id']}"
+    if validation.get("first_error_step"):
+        return f"step:{validation['first_error_step']}"
+    return f"analysis:{validation.get('problem_type') or record.get('topic') or 'math'}"
+
+
+def _objective_state(state: dict, record: dict, validation: dict) -> dict:
+    objectives = state.setdefault("objectives", {})
+    key = _objective_key(record, validation, state)
+    state["active_objective_id"] = key
+    if key not in objectives:
+        initial = not objectives
+        was_understood = initial and record["understanding"] == "UNDERSTANDS"
+        objectives[key] = {
+            "current_hint_level": int(state.get("current_hint_level", 0)) if initial else 0,
+            "hints_used": int(state.get("hints_used", 0)) if initial else 0,
+            "consecutive_incorrect_answers": 0,
+            "understanding_status": "Understood" if was_understood else "Not assessed",
+            "misconception": str(
+                validation.get("error_category")
+                or state.get("misconception")
+                or (state.get("similar_practice") or {}).get("concept")
+                or ""
+            ),
+            "last_explanation_strategy": "none",
+            "objective_completed": was_understood,
+        }
+    return objectives[key]
+
+
+_HINT_STRATEGIES = {
+    1: "small_clue",
+    2: "simpler_explanation",
+    3: "basic_example",
+    4: "guided_reasoning",
+}
+
+
+def _hint_strategy(level: int) -> str:
+    return _HINT_STRATEGIES[max(1, min(int(level), 4))]
+
+
+def _render_tutor_text(text: str) -> None:
+    for block in re.split(r"\n\s*\n", text.strip()):
+        block = block.strip()
+        if not block:
+            continue
+        if block.startswith("$$") and block.endswith("$$") and len(block) > 4:
+            st.latex(block[2:-2].strip())
+            continue
+        try:
+            parse_math_line(block)
+        except MathParseError:
+            st.markdown(block)
+        else:
+            st.latex(block)
 
 
 def _tutor_preferences(state: dict) -> dict:
-    return {
+    preferences = {
         "worked_examples": bool(state.get("prefers_worked_examples")),
         "visual_explanations": bool(state.get("prefers_visual_explanations")),
         "simpler_language": bool(state.get("prefers_simpler_language")),
         "progressive_challenge": bool(state.get("prefers_progressive_challenge")),
         "smaller_steps": bool(state.get("prefers_smaller_steps")),
     }
+    objective = state.get("active_objective") or {}
+    preferences.update(
+        current_hint_level=int(objective.get("current_hint_level", 0)),
+        consecutive_incorrect_answers=int(
+            objective.get("consecutive_incorrect_answers", 0)
+        ),
+        understanding_status=str(objective.get("understanding_status", "Not assessed")),
+        last_explanation_strategy=str(
+            objective.get("last_explanation_strategy", "none")
+        ),
+        objective_completed=bool(objective.get("objective_completed", False)),
+    )
+    return preferences
 
 
 def _tutor_context(
@@ -139,6 +231,48 @@ def _is_affirmation_only(response: str) -> bool:
     }
 
 
+def _assess_tutor_math_response(
+    record: dict, validation: dict, response: str
+) -> dict | None:
+    """Compare a math-only answer with the line the active objective is checking."""
+    error_step = validation.get("first_error_step")
+    steps = record["analysis"].get("steps", [])
+    if not error_step:
+        return None
+    source_index = int(error_step) - 2
+    if source_index >= 0:
+        source = str(steps[source_index]).strip() if source_index < len(steps) else ""
+    else:
+        source = str(record["analysis"].get("question", "")).strip()
+    answer = response.strip()
+    if not source or not answer:
+        return None
+    try:
+        parse_math_line(answer)
+    except MathParseError:
+        return None
+    try:
+        parse_math_line(source)
+    except MathParseError:
+        return {
+            "status": "uncertain",
+            "explanation": "I couldn't safely compare that answer with the step being discussed.",
+        }
+
+    result = validate_steps("", [source, answer], "step_transformations")
+    if result.confidence != "high" or len(result.checks) < 2:
+        status = "uncertain"
+    elif result.first_error_step is None and all(
+        check.status == "correct" for check in result.checks
+    ):
+        status = "correct"
+    elif result.first_error_step == 2:
+        status = "incorrect"
+    else:
+        status = "uncertain"
+    return {"status": status, "explanation": result.explanation}
+
+
 def _ask_tutor(
     store: StudentStore,
     user_id: int,
@@ -153,13 +287,51 @@ def _ask_tutor(
     math_validation: dict | None = None,
 ) -> dict:
     state = _tutor_state(record, profile, validation, language)
+    objective = _objective_state(state, record, validation)
     exercise = state.get("similar_practice") or {}
     tutor_analysis_status = "practice" if exercise else None
     affirmation_only = (
         action == "response" and _is_affirmation_only(student_response)
     )
-    if affirmation_only and not exercise:
-        math_validation = {"status": "affirmation_only"}
+    if objective.get("objective_completed") and action in {"hint", "response"}:
+        return state
+    if affirmation_only:
+        message = (
+            "I hear that you feel ready. Show me one mathematical step and explain why it works."
+        )
+        store.add_tutor_event(user_id, record["id"], "student", student_response.strip())
+        store.add_tutor_event(user_id, record["id"], "tutor", message)
+        store.update_practice(
+            user_id,
+            record["id"],
+            tutor_interactions=record["tutor_interactions"] + 1,
+            tutor_state=state,
+        )
+        return state
+
+    if action == "hint":
+        if int(objective.get("current_hint_level", 0)) >= 4:
+            message = (
+                "You’ve seen four different kinds of support. Try the next step yourself, "
+                "or ask your teacher to work through it with you."
+            )
+            state["visible_hint"] = message
+            store.add_tutor_event(user_id, record["id"], "tutor", message)
+            store.update_practice(user_id, record["id"], tutor_state=state)
+            return state
+        hint_level = max(
+            int(objective.get("current_hint_level", 0)) + 1,
+            min(int(hint_level or 0), 4),
+        )
+    else:
+        hint_level = min(
+            4,
+            max(
+                int(objective.get("current_hint_level", 0)),
+                int(objective.get("consecutive_incorrect_answers", 0)) + 2,
+            ),
+        )
+
     history = [
         ("assistant" if role == "tutor" else "user", message)
         for role, message in store.get_tutor_events(user_id, record["id"])
@@ -173,18 +345,38 @@ def _ask_tutor(
         progress_step=min(
             int(state.get("demonstrated_steps", 0))
             + int(action == "response"),
-            1 if exercise else 3,
+            1,
         ),
-        progress_total=1 if exercise else 3,
-        learning_preferences=_tutor_preferences(state),
+        progress_total=1,
+        learning_preferences=_tutor_preferences(
+            {**state, "active_objective": objective}
+        ),
         student_response=student_response,
         math_validation=math_validation,
     )
-    if affirmation_only and not exercise:
-        turn["understanding"] = "PARTIALLY_CONFUSED"
-        turn["message"] = (
-            "I hear that you feel ready. To check your understanding, show me the mathematical "
-            "step you would take and why."
+    if action == "response" and math_validation:
+        assessment = math_validation.get("status")
+        if assessment == "correct":
+            turn["understanding"] = "UNDERSTANDS"
+            turn["message"] = (
+                "Correct—your answer is mathematically equivalent to the previous step, "
+                "so this objective is understood."
+            )
+        elif assessment == "incorrect":
+            turn["understanding"] = "STILL_CONFUSED"
+        else:
+            turn["understanding"] = "PARTIALLY_CONFUSED"
+    if action == "response" and turn.get("understanding") == "UNDERSTANDS":
+        complete_sentences = re.split(
+            r"(?<=[.!?])\s+", str(turn.get("message", "")).strip()
+        )
+        completion_copy = [
+            sentence
+            for sentence in complete_sentences
+            if sentence and not sentence.rstrip().endswith("?")
+        ][:2]
+        turn["message"] = " ".join(completion_copy).strip() or (
+            "Good work—your reasoning shows that you understand this step."
         )
     if action == "review":
         store.add_tutor_event(user_id, record["id"], "student", student_response.strip())
@@ -201,7 +393,42 @@ def _ask_tutor(
             "correct": "UNDERSTANDS",
             "incorrect": "STILL_CONFUSED",
         }.get(assessment, "PARTIALLY_CONFUSED")
-        state["demonstrated_steps"] = int(assessment == "correct")
+        completed = assessment == "correct"
+        incorrect_count = int(objective.get("consecutive_incorrect_answers", 0))
+        if assessment == "incorrect":
+            incorrect_count += 1
+        elif completed:
+            incorrect_count = 0
+        effective_level = (
+            int(objective.get("current_hint_level", 0))
+            if completed
+            else hint_level
+        )
+        objective.update(
+            current_hint_level=effective_level,
+            consecutive_incorrect_answers=incorrect_count,
+            understanding_status=(
+                "Understood"
+                if completed
+                else "Unresolved"
+                if incorrect_count >= 4
+                else "Improving"
+                if assessment == "uncertain" and incorrect_count
+                else "Needs support"
+            ),
+            last_explanation_strategy=(
+                objective.get("last_explanation_strategy", "none")
+                if completed
+                else _hint_strategy(hint_level)
+            ),
+            objective_completed=completed,
+        )
+        if incorrect_count >= 4:
+            turn["message"] = (
+                "This is still tricky, and that is okay. Ask your teacher to review "
+                f"{objective.get('misconception') or 'this idea'} with you."
+            )
+        state["demonstrated_steps"] = int(completed)
         state["understanding"] = understanding
         state["exercise_attempts"] = int(state.get("exercise_attempts", 0)) + 1
         state["last_exercise_assessment"] = assessment or "uncertain"
@@ -210,6 +437,9 @@ def _ask_tutor(
             "explanation": (math_validation or {}).get("explanation", ""),
         }
         state["visible_hint"] = ""
+        state["hints_used"] = int(objective.get("hints_used", 0))
+        state["current_hint_level"] = effective_level
+        state["objective_completed"] = completed
         store.add_tutor_event(user_id, record["id"], "student", student_response.strip())
         store.add_tutor_event(user_id, record["id"], "tutor", turn["message"])
         store.update_practice(
@@ -226,18 +456,50 @@ def _ask_tutor(
         )
     elif action == "response":
         understanding = turn["understanding"]
-        demonstrated_steps = int(state.get("demonstrated_steps", 0))
-        if understanding == "UNDERSTANDS":
-            demonstrated_steps = min(demonstrated_steps + 1, 3)
-            understanding = (
-                "UNDERSTANDS" if demonstrated_steps == 3 else "PARTIALLY_CONFUSED"
+        completed = understanding == "UNDERSTANDS"
+        incorrect_count = int(objective.get("consecutive_incorrect_answers", 0))
+        if understanding == "STILL_CONFUSED":
+            incorrect_count += 1
+        elif completed:
+            incorrect_count = 0
+        effective_level = (
+            int(objective.get("current_hint_level", 0))
+            if completed
+            else hint_level
+        )
+        objective.update(
+            current_hint_level=effective_level,
+            consecutive_incorrect_answers=incorrect_count,
+            understanding_status=(
+                "Understood"
+                if completed
+                else "Unresolved"
+                if incorrect_count >= 4
+                else "Improving"
+                if understanding == "PARTIALLY_CONFUSED" and incorrect_count
+                else "Needs support"
+            ),
+            last_explanation_strategy=(
+                objective.get("last_explanation_strategy", "none")
+                if completed
+                else _hint_strategy(hint_level)
+            ),
+            objective_completed=completed,
+        )
+        if incorrect_count >= 4:
+            turn["message"] = (
+                "This is still tricky, and that is okay. Ask your teacher to review "
+                f"{objective.get('misconception') or 'this idea'} with you."
             )
+        demonstrated_steps = int(completed)
         state.update(
             understanding=understanding,
             demonstrated_steps=demonstrated_steps,
             incorrect_responses=int(state.get("incorrect_responses", 0))
             + int(understanding == "STILL_CONFUSED"),
-            hints_used=int(state.get("hints_used", 0)),
+            hints_used=int(objective.get("hints_used", 0)),
+            current_hint_level=effective_level,
+            objective_completed=completed,
             visible_hint="",
         )
         first_hint_success = record["first_hint_success"] or (
@@ -258,7 +520,13 @@ def _ask_tutor(
             tutor_state=state,
         )
     else:
-        state["hints_used"] = int(state.get("hints_used", 0)) + 1
+        objective.update(
+            hints_used=int(objective.get("hints_used", 0)) + 1,
+            current_hint_level=hint_level,
+            last_explanation_strategy=_hint_strategy(hint_level),
+        )
+        state["hints_used"] = int(objective["hints_used"])
+        state["current_hint_level"] = hint_level
         state["visible_hint"] = turn["message"]
         store.add_tutor_event(user_id, record["id"], "tutor", turn["message"])
         store.update_practice(
@@ -281,7 +549,9 @@ def _render_tutor_opening(
     if store.get_tutor_events(user_id, record["id"]):
         return
     state = _tutor_state(record, profile, validation, language)
-    total_steps = max(3, len(record["analysis"].get("steps", [])))
+    objective = _objective_state(state, record, validation)
+    if objective.get("objective_completed"):
+        return
     try:
         turn = tutor_turn(
             action="opening",
@@ -293,8 +563,10 @@ def _render_tutor_opening(
             history=[],
             language=language,
             progress_step=int(state.get("demonstrated_steps", 0)),
-            progress_total=1 if (state.get("similar_practice") or {}) else 3,
-            learning_preferences=_tutor_preferences(state),
+            progress_total=1,
+            learning_preferences=_tutor_preferences(
+                {**state, "active_objective": objective}
+            ),
             math_validation=None,
         )
     except (AzureConfigurationError, AzureServiceError) as exc:
@@ -655,6 +927,10 @@ def _handle_tutor_response(
             "status": answer_status,
             "explanation": explanation,
         }
+    else:
+        math_validation = _assess_tutor_math_response(
+            record, validation, response
+        )
     _ask_tutor(
         store,
         user_id,
@@ -904,7 +1180,8 @@ def render_analysis(
             record = store.get_practice(user_id, practice_id)
             state = _tutor_state(record, profile, validation, language)
             similar_practice = state.get("similar_practice") or {}
-            total_steps = 1 if similar_practice else 3
+            objective = _objective_state(state, record, validation)
+            total_steps = 1
             progress_step = min(
                 max(0, int(state.get("demonstrated_steps", 0))), total_steps
             )
@@ -939,20 +1216,20 @@ def render_analysis(
                     f'<p>{escape(latest_student)}</p></div>',
                     unsafe_allow_html=True,
                 )
-            if latest_tutor:
-                opening_greeting = (
-                    '<p class="tutor-encouragement">'
-                    'Good attempt! Let’s look carefully at your first step.</p>'
-                    if not latest_student
-                    else ""
-                )
-                st.markdown(
-                    f'<div class="tutor-message">{opening_greeting}'
-                    f'<p>{escape(latest_tutor)}</p></div>',
-                    unsafe_allow_html=True,
-                )
-            else:
+            if latest_tutor and latest_tutor != str(state.get("visible_hint", "")):
+                with st.container(key="tutor_message"):
+                    if not latest_student:
+                        st.markdown(
+                            '<div class="tutor-encouragement">Good attempt! Let’s look carefully at your work.</div>',
+                            unsafe_allow_html=True,
+                        )
+                    _render_tutor_text(latest_tutor)
+            elif not latest_tutor:
                 fallback_message = (
+                    "You’ve already shown that you understand this step. You can finish here "
+                    "or choose another practice or a concept review."
+                    if objective.get("objective_completed")
+                    else
                     "I’m not certain about the highlighted handwriting yet. Which symbol or "
                     "expression should we confirm?"
                     if uncertain
@@ -961,10 +1238,8 @@ def render_analysis(
                     if not error_step
                     else "Good attempt! Let’s look carefully at the first step that needs another look."
                 )
-                st.markdown(
-                    f'<div class="tutor-message"><p>{escape(fallback_message)}</p></div>',
-                    unsafe_allow_html=True,
-                )
+                with st.container(key="tutor_message"):
+                    _render_tutor_text(fallback_message)
             if len(events) > 2:
                 with st.expander("Earlier conversation"):
                     render_replay(
@@ -973,31 +1248,34 @@ def render_analysis(
 
             visible_hint = str(state.get("visible_hint", ""))
             if visible_hint:
-                st.markdown(
-                    '<div class="hint-card"><div class="hint-card-title">'
-                    '<span class="material-symbols-outlined">lightbulb</span>'
-                    f'Hint {int(state.get("hints_used", 0))}</div>'
-                    f'<p>{escape(visible_hint)}</p></div>',
-                    unsafe_allow_html=True,
-                )
+                with st.container(key="hint_card"):
+                    st.markdown(
+                        f'<div class="hint-card-title">'
+                        f'<span class="material-symbols-outlined">lightbulb</span>'
+                        f'Hint {int(objective.get("current_hint_level", 0))}</div>',
+                        unsafe_allow_html=True,
+                    )
+                    _render_tutor_text(visible_hint)
 
-            hint_column, more_hint_column = st.columns([0.75, 1.25])
-            with hint_column:
+            if (
+                not objective.get("objective_completed")
+                and int(objective.get("current_hint_level", 0)) >= 4
+                and objective.get("understanding_status") != "Unresolved"
+            ):
+                st.info(
+                    "This idea is still proving tricky. Keep working at your pace; "
+                    "a teacher can help with this misconception too."
+                )
+            request_hint = False
+            if not objective.get("objective_completed"):
                 request_hint = st.button(
-                    "Hint",
+                    "Need a hint",
                     key=f"tutor_hint_{practice_id}",
                     icon=":material/lightbulb:",
-                    disabled=record["understanding"] == "UNDERSTANDS",
+                    disabled=int(objective.get("current_hint_level", 0)) >= 4,
                     use_container_width=True,
                 )
-            with more_hint_column:
-                request_more_hint = st.button(
-                    "Show another hint",
-                    key=f"tutor_more_hint_{practice_id}",
-                    disabled=record["understanding"] == "UNDERSTANDS",
-                    use_container_width=True,
-                )
-            if request_hint or request_more_hint:
+            if request_hint:
                 try:
                     _ask_tutor(
                         store,
@@ -1007,7 +1285,6 @@ def render_analysis(
                         validation,
                         language,
                         action="hint",
-                        hint_level=int(state.get("hints_used", 0)) + 1,
                     )
                 except (AzureConfigurationError, AzureServiceError) as exc:
                     st.error(str(exc))
@@ -1149,12 +1426,16 @@ def render_analysis(
                             st.rerun()
 
             refreshed = store.get_practice(user_id, practice_id)
-            st.caption(
-                f"Learning status: **{_status_text(refreshed['understanding'])}** · "
-                f"Hints: {refreshed['hints_used']}"
+            refreshed_state = _tutor_state(
+                refreshed, profile, validation, language
             )
-            if refreshed["understanding"] == "STILL_CONFUSED":
-                st.info("Let’s try a different explanation and take this one step at a time.")
+            refreshed_objective = _objective_state(
+                refreshed_state, refreshed, validation
+            )
+            st.caption(
+                f"Understanding: **{refreshed_objective['understanding_status']}** · "
+                f"Hints: {refreshed_objective['hints_used']}"
+            )
             _collect_feedback(store, user_id, practice_id, refreshed)
 
     if error_step:

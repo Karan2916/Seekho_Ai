@@ -400,39 +400,47 @@ def apply_styles() -> None:
           height:100%; border-radius:inherit; background:var(--primary);
           transition:width .2s ease-out;
         }
-        .tutor-message {
-          padding:12px; margin:5px 0 3px; border:1px solid var(--line);
-          border-radius:10px; background:var(--surface-low);
-          color:var(--ink); font-size:11px; line-height:1.6;
+        .st-key-tutor_message {
+          padding:15px 16px; margin:5px 0 3px; border:1px solid var(--line);
+          border-radius:10px; background:var(--surface-low); color:var(--ink);
         }
-        .tutor-message p { margin:0; font-size:11px; line-height:1.6; }
-        .tutor-message p + p { margin-top:5px; font-size:12px; font-weight:500; }
-        .tutor-message .tutor-encouragement { font-size:11px; font-weight:400; }
+        .st-key-tutor_message [data-testid="stMarkdownContainer"] {
+          font-size:19px; line-height:1.65;
+        }
+        .st-key-tutor_message p { margin:0 0 10px; font-size:19px; line-height:1.65; }
+        .st-key-tutor_message p:last-child { margin-bottom:0; }
+        .st-key-tutor_message .tutor-encouragement {
+          margin:0 0 9px; color:var(--primary); font-size:16px; font-weight:600;
+        }
         .student-response-bubble {
           padding:8px 11px; margin:4px 0; border-radius:9px;
-          background:var(--primary-soft); color:var(--primary-ink); font-size:10px;
+          background:var(--primary-soft); color:var(--primary-ink); font-size:14px;
         }
         .student-response-bubble span { font-weight:600; }
-        .student-response-bubble p { margin:3px 0 0; font-size:11px; }
-        .hint-card {
-          padding:10px 12px; border:1px solid rgba(124,58,237,.25);
+        .student-response-bubble p { margin:3px 0 0; font-size:14px; }
+        .st-key-hint_card {
+          padding:13px 15px; border:1px solid rgba(124,58,237,.25);
           border-radius:10px; background:rgba(237,233,254,.65);
         }
-        .hint-card-title { display:flex; align-items:center; gap:5px; color:#4C1D95; font-size:10px; font-weight:600; }
-        .hint-card-title .material-symbols-outlined { font-size:15px; }
-        .hint-card p { margin:5px 0 0; color:#3B0764; font-size:11px; line-height:1.55; }
-        .st-key-tutor_hint_ button,.st-key-tutor_more_hint_ button {
-          min-height:34px!important; font-size:11px!important;
+        .st-key-hint_card .hint-card-title {
+          display:flex; align-items:center; gap:6px; margin-bottom:6px;
+          color:#4C1D95; font-size:14px; font-weight:600;
         }
+        .st-key-hint_card .hint-card-title .material-symbols-outlined { font-size:18px; }
+        .st-key-hint_card [data-testid="stMarkdownContainer"] {
+          color:#3B0764; font-size:17px; line-height:1.65;
+        }
+        .st-key-hint_card p { margin:5px 0 9px; font-size:17px; line-height:1.65; }
+        .st-key-tutor_hint_ button { min-height:42px!important; font-size:14px!important; }
         .st-key-tutor_panel [data-testid="stTextArea"] label {
-          margin:0 0 3px; font-size:10px; font-weight:500;
+          margin:0 0 5px; font-size:14px; font-weight:600;
         }
         .st-key-tutor_panel [data-testid="stTextArea"] textarea {
-          min-height:78px; padding:9px 11px; font-size:11px; line-height:1.5;
+          min-height:88px; padding:10px 12px; font-size:16px; line-height:1.55;
         }
-        .tutor-reassurance { color:var(--muted); font-size:9px; line-height:1.45; }
+        .tutor-reassurance { color:var(--muted); font-size:13px; line-height:1.5; }
         .st-key-tutor_panel [data-testid="stFormSubmitButton"] button {
-          min-height:36px!important; padding:6px 10px!important; font-size:10px!important;
+          min-height:42px!important; padding:8px 12px!important; font-size:14px!important;
           white-space:nowrap; color:#fff!important;
         }
         .st-key-analysis_upload_another button {
