@@ -17,16 +17,14 @@ A walkthrough of MathMind, including student sign-in, dashboard, handwritten sol
 
 **Paste your video URL below:**
 
-<!-- PASTE COMPLETE APPLICATION VIDEO URL HERE -->
-
+https://github.com/user-attachments/assets/3f2f3792-1d5f-4b91-bd05-1bb5b80c0bc8
 
 ### 2. Quick Learner – Independent Understanding
 
 Demonstrates a student who understands the mathematical mistake after a small hint and independently corrects it.
 
-**Paste your video URL below:**
 
-<!-- PASTE QUICK LEARNER VIDEO URL HERE -->
+
 
 
 ### 3. Struggling Learner – Adaptive Guidance
