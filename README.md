@@ -15,34 +15,28 @@ Students upload a photograph of a handwritten mathematics question and their att
 
 A walkthrough of MathMind, including student sign-in, dashboard, handwritten solution upload, AI tutoring, practice, and learning progress.
 
-**Paste your video URL below:**
-
 https://github.com/user-attachments/assets/3f2f3792-1d5f-4b91-bd05-1bb5b80c0bc8
+
 
 ### 2. Quick Learner – Independent Understanding
 
 Demonstrates a student who understands the mathematical mistake after a small hint and independently corrects it.
 
-
-
+https://github.com/user-attachments/assets/b04be74c-72bc-45b5-ae40-b330c9508ae0
 
 
 ### 3. Struggling Learner – Adaptive Guidance
 
 Demonstrates a student who continues to struggle after multiple hints and explanations. MathMind adapts its teaching approach and records the unresolved difficulty instead of falsely marking the student as successful.
 
-**Paste your video URL below:**
-
-<!-- PASTE STRUGGLING LEARNER VIDEO URL HERE -->
+https://github.com/user-attachments/assets/e6c13963-de7e-485b-b8f5-37996b12d12a
 
 
 ### 4. Similar Question Practice
 
 Demonstrates how MathMind generates a related question to check whether the student can independently apply the concept.
 
-**Paste your video URL below:**
-
-<!-- PASTE SIMILAR QUESTION VIDEO URL HERE -->
+https://github.com/user-attachments/assets/99594671-ecfa-4146-8fa6-f4fe2baf8d18
 
 ---
 
